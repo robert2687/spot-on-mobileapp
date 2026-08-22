@@ -534,19 +534,30 @@ fun SettingsSheet(
                 ) {
                     listOf(
                         "local" to "Local Only (SQLite)",
-                        "cloud" to "Cloud Sync (Drive)"
+                        "cloud" to "Cloud Sync (Premium)"
                     ).forEach { (mode, label) ->
                         val isSelected = settings.privacyMode == mode
+                        val isCloudLocked = mode == "cloud" && !subscriptionState.canUseCloudSync
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = if (isSelected) Color(0xFF1E2D4F) else SpotOnSurfaceElevated,
+                            color = when {
+                                isCloudLocked -> SpotOnSurfaceElevated.copy(alpha = 0.6f)
+                                isSelected -> Color(0xFF1E2D4F)
+                                else -> SpotOnSurfaceElevated
+                            },
                             border = androidx.compose.foundation.BorderStroke(
                                 1.dp,
-                                if (isSelected) SpotOnPrimary else SpotOnCardBorder
+                                when {
+                                    isCloudLocked -> SpotOnGold.copy(alpha = 0.6f)
+                                    isSelected -> SpotOnPrimary
+                                    else -> SpotOnCardBorder
+                                }
                             ),
                             modifier = Modifier
                                 .weight(1f)
-                                .clickable { onUpdatePrivacyMode(mode) }
+                                .clickable {
+                                    if (isCloudLocked) onOpenPaywall() else onUpdatePrivacyMode(mode)
+                                }
                                 .testTag("privacy_mode_$mode")
                         ) {
                             Row(
@@ -561,8 +572,12 @@ fun SettingsSheet(
                                         .background(if (mode == "local") SpotOnSuccess else SpotOnSecondary)
                                 )
                                 Text(
-                                    text = label,
-                                    color = if (isSelected) Color.White else SpotOnTextSecondary,
+                                    text = if (isCloudLocked) "$label 🔒" else label,
+                                    color = when {
+                                        isCloudLocked -> SpotOnGold
+                                        isSelected -> Color.White
+                                        else -> SpotOnTextSecondary
+                                    },
                                     fontSize = 11.sp,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                                 )

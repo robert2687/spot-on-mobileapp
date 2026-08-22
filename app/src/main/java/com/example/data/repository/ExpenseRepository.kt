@@ -16,6 +16,10 @@ import com.example.data.model.SubscriptionTier
 import com.example.data.model.ThemeStyle
 import com.example.data.model.UserSettings
 import com.example.data.model.UserSubscriptionState
+import com.example.data.util.CloudSyncService
+import com.example.data.util.OpType
+import com.example.data.util.ReferralBackendService
+import com.example.data.util.ReferralResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -35,6 +39,10 @@ class ExpenseRepository(
 ) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("spoton_prefs", Context.MODE_PRIVATE)
+
+    private val cloudSync: CloudSyncService = CloudSyncService.get(context)
+    private val referralBackend: ReferralBackendService = ReferralBackendService.get()
+    private val repoScope = CoroutineScope(Dispatchers.IO)
 
     private val _userSettings = MutableStateFlow(loadSettings())
     val userSettings: StateFlow<UserSettings> = _userSettings.asStateFlow()
@@ -56,11 +64,16 @@ class ExpenseRepository(
     val allEvents: Flow<List<ExpenseEvent>> = expenseDao.getAllActiveEvents()
 
     init {
+        // Seed demo data on first launch.
         CoroutineScope(Dispatchers.IO).launch {
             if (expenseDao.getActiveEventsCount() == 0) {
                 val seed = SpotOnDatabase.generateInitialSeedEvents()
                 expenseDao.insertEvents(seed)
             }
+        }
+        // If the user is already Premium/Business (restored from prefs), start cloud sync.
+        if (_subscriptionState.value.canUseCloudSync) {
+            cloudSync.enableSync(repoScope)
         }
     }
 
@@ -93,7 +106,15 @@ class ExpenseRepository(
         val theme = try { ThemeStyle.valueOf(themeStr) } catch (e: Exception) { ThemeStyle.DARK_EMERALD }
         val isBusinessActive = prefs.getBoolean("sub_business_active", false)
         val staffName = prefs.getString("sub_staff_name", "Owner") ?: "Owner"
-        val bizName = prefs.getString("sub_biz_name", "SpotOn Hospitality") ?: "SpotOn Hospitality"
+        val bizName = prefs.getString("sub_biz_name", "My Business") ?: "My Business"
+        val cloudSync = prefs.getBoolean("sub_cloud_sync", false)
+        val lastSync = if (prefs.contains("sub_last_sync")) prefs.getLong("sub_last_sync", 0L) else null
+        val prioritySupport = prefs.getBoolean("sub_priority_support", false)
+
+        // Ensure a local userId exists for cloud sync / referral tracking.
+        if (!prefs.contains("user_id")) {
+            prefs.edit().putString("user_id", "user_" + UUID.randomUUID().toString().take(12)).apply()
+        }
 
         return UserSubscriptionState(
             tier = tier,
@@ -106,7 +127,10 @@ class ExpenseRepository(
             activeTheme = theme,
             isBusinessModeActive = isBusinessActive,
             activeStaffName = staffName,
-            businessName = bizName
+            businessName = bizName,
+            isCloudSyncEnabled = cloudSync,
+            lastCloudSyncAt = if (lastSync != null && lastSync > 0L) lastSync else null,
+            isPrioritySupportEnabled = prioritySupport
         )
     }
 
@@ -173,7 +197,16 @@ class ExpenseRepository(
             .putBoolean("sub_business_active", state.isBusinessModeActive)
             .putString("sub_staff_name", state.activeStaffName)
             .putString("sub_biz_name", state.businessName)
+            .putBoolean("sub_cloud_sync", state.isCloudSyncEnabled)
+            .putLong("sub_last_sync", state.lastCloudSyncAt ?: 0L)
+            .putBoolean("sub_priority_support", state.isPrioritySupportEnabled)
             .apply()
+
+        // Enable cloud sync when user becomes Premium/Business.
+        if (state.canUseCloudSync && state.isCloudSyncEnabled) {
+            cloudSync.enableSync(repoScope)
+            cloudSync.enqueueSubscription(state)
+        }
     }
 
     fun setSubscriptionTier(tier: SubscriptionTier) {
@@ -182,12 +215,15 @@ class ExpenseRepository(
             SubscriptionTier.PREMIUM_MONTHLY -> System.currentTimeMillis() + (30L * 24 * 3600 * 1000)
             SubscriptionTier.PREMIUM_YEARLY -> System.currentTimeMillis() + (365L * 24 * 3600 * 1000)
             SubscriptionTier.BUSINESS -> System.currentTimeMillis() + (30L * 24 * 3600 * 1000)
-            else -> null
+            SubscriptionTier.PREMIUM_LIFETIME -> null
+            SubscriptionTier.FREE -> null
         }
         val updated = current.copy(
             tier = tier,
             expiresAt = newExpires,
-            isBusinessModeActive = tier == SubscriptionTier.BUSINESS
+            isBusinessModeActive = tier == SubscriptionTier.BUSINESS,
+            isCloudSyncEnabled = (tier.isPremium || tier.isBusiness),
+            isPrioritySupportEnabled = (tier.isPremium || tier.isBusiness)
         )
         persistSubscription(updated)
     }
@@ -215,36 +251,82 @@ class ExpenseRepository(
     }
 
     // Referral System Logic
-    fun simulateFriendJoined(friendName: String = "Friend"): Boolean {
+    /**
+     * Record a successful referral (friend installed & signed up).
+     * Works fully offline: awards locally immediately, and syncs the reward to
+     * the backend when network is available (per spec — rewards activate instantly).
+     */
+    suspend fun recordFriendJoined(friendName: String = "Friend"): ReferralRewardOutcome {
         val current = _subscriptionState.value
         val newCount = current.referralCount + 1
         val friends = current.referredFriends + friendName
-        var updated = current.copy(referralCount = newCount, referredFriends = friends)
+        var tier = current.tier
+        var expires = current.expiresAt
+        var claimed1m = current.claimed1MonthReferral
+        var claimedLife = current.claimedLifetimeReferral
+        var rewardMessage = "$friendName joined! Progress: $newCount referrals."
 
-        // Automatically activate 1 Month Free if reached 3 and not claimed
-        if (newCount >= MonetizationConfig.REFERRALS_FOR_1_MONTH_PREMIUM && !current.claimed1MonthReferral) {
+        // Instantly award rewards per spec
+        if (newCount >= MonetizationConfig.REFERRALS_FOR_LIFETIME_PREMIUM && !claimedLife) {
+            tier = SubscriptionTier.PREMIUM_LIFETIME
+            expires = null
+            claimedLife = true
+            rewardMessage = "🎉 $friendName joined! You unlocked LIFETIME Premium free!"
+        } else if (newCount >= MonetizationConfig.REFERRALS_FOR_1_MONTH_PREMIUM && !claimed1m) {
             val oneMonthExpiry = System.currentTimeMillis() + (30L * 24 * 3600 * 1000)
-            updated = updated.copy(
-                claimed1MonthReferral = true,
-                tier = if (updated.tier == SubscriptionTier.FREE) SubscriptionTier.PREMIUM_MONTHLY else updated.tier,
-                expiresAt = oneMonthExpiry
-            )
+            if (tier == SubscriptionTier.FREE) tier = SubscriptionTier.PREMIUM_MONTHLY
+            expires = maxOf(expires ?: 0L, oneMonthExpiry)
+            claimed1m = true
+            rewardMessage = "🎉 $friendName joined! You earned 1 MONTH of Premium free!"
         }
 
-        // Automatically activate Lifetime Free if reached 10
-        if (newCount >= MonetizationConfig.REFERRALS_FOR_LIFETIME_PREMIUM && !current.claimedLifetimeReferral) {
-            updated = updated.copy(
-                claimedLifetimeReferral = true,
-                tier = SubscriptionTier.PREMIUM_LIFETIME,
-                expiresAt = null
-            )
-        }
-
+        val updated = current.copy(
+            referralCount = newCount,
+            referredFriends = friends,
+            tier = tier,
+            expiresAt = expires,
+            claimed1MonthReferral = claimed1m,
+            claimedLifetimeReferral = claimedLife,
+            isCloudSyncEnabled = tier.isPremium || tier.isBusiness || current.isCloudSyncEnabled,
+            isPrioritySupportEnabled = tier.isPremium || tier.isBusiness || current.isPrioritySupportEnabled
+        )
         persistSubscription(updated)
+
+        // Sync to backend asynchronously (fire and forget — don't block UI).
+        repoScope.launch {
+            try {
+                val localUserId = prefs.getString("user_id", null) ?: "local_${current.referralCode}"
+                val friendId = "friend_${UUID.randomUUID().toString().take(8)}"
+                cloudSync.enqueueReferral(
+                    com.example.data.model.ReferralRecord(
+                        referrerUserId = localUserId,
+                        referredUserId = friendId,
+                        codeUsed = current.referralCode
+                    )
+                )
+                referralBackend.recordReferral(localUserId, friendId, current.referralCode)
+            } catch (_: Exception) { /* Offline: already awarded locally */ }
+        }
+
+        return ReferralRewardOutcome(
+            newCount = newCount,
+            unlocked1Month = claimed1m != current.claimed1MonthReferral,
+            unlockedLifetime = claimedLife != current.claimedLifetimeReferral,
+            message = rewardMessage
+        )
+    }
+
+    /** Local-only simulation used by the demo/test UI. */
+    fun simulateFriendJoined(friendName: String = "Friend"): Boolean {
+        repoScope.launch { recordFriendJoined(friendName) }
         return true
     }
 
-    fun redeemReferralCode(code: String): Pair<Boolean, String> {
+    /**
+     * Redeem a friend's referral code. Grants a 7-day Premium bonus instantly
+     * (per spec) and, when the backend is available, credits the referrer.
+     */
+    suspend fun redeemReferralCode(code: String): Pair<Boolean, String> {
         val trimmed = code.trim().uppercase()
         val current = _subscriptionState.value
 
@@ -255,14 +337,44 @@ class ExpenseRepository(
             return Pair(false, "Invalid referral code format.")
         }
 
-        // Grant instant 7-day bonus trial to the user who entered the code
-        val sevenDaysExpiry = System.currentTimeMillis() + (7L * 24 * 3600 * 1000)
+        // Anti-fraud: prevent double-use of the same code.
+        val usedCodes = prefs.getStringSet("used_referral_codes", emptySet()) ?: emptySet()
+        if (usedCodes.contains(trimmed)) {
+            return Pair(false, "You already used this referral code.")
+        }
+
+        // Grant instant 7-day bonus trial to the user who entered the code (spec)
+        val sevenDaysExpiry = System.currentTimeMillis() +
+                (MonetizationConfig.REFERRAL_SIGNUP_BONUS_DAYS.toLong() * 24 * 3600 * 1000)
         val updated = current.copy(
             expiresAt = maxOf(current.expiresAt ?: 0L, sevenDaysExpiry)
         )
         persistSubscription(updated)
-        return Pair(true, "Referral code applied! You received a 7-day Premium bonus trial.")
+        prefs.edit().putStringSet("used_referral_codes", usedCodes + trimmed).apply()
+
+        // Credit the referrer in the backend (async; local award still granted on failure).
+        repoScope.launch {
+            try {
+                val referrerId = referralBackend.findReferrerByCode(trimmed)
+                if (referrerId != null) {
+                    val localUserId = prefs.getString("user_id", null) ?: "local_${current.referralCode}"
+                    referralBackend.recordReferral(referrerId, localUserId, trimmed)
+                }
+            } catch (_: Exception) { /* Offline: user still gets bonus */ }
+        }
+
+        return Pair(
+            true,
+            "Referral code applied! You received ${MonetizationConfig.REFERRAL_SIGNUP_BONUS_DAYS} days of Premium free."
+        )
     }
+
+    data class ReferralRewardOutcome(
+        val newCount: Int,
+        val unlocked1Month: Boolean,
+        val unlockedLifetime: Boolean,
+        val message: String
+    )
 
     // Goals Management (3 max for Free, 10 for Premium, 25 for Business)
     fun saveSpendingGoals(goals: List<SpendingGoal>) {
@@ -302,20 +414,41 @@ class ExpenseRepository(
 
     // Events Operations
     suspend fun insertEvent(event: ExpenseEvent) {
-        expenseDao.insertEvent(event)
+        val toInsert = if (event.syncStatus != "synced") event
+            else event.copy(syncStatus = "pending", updatedAt = System.currentTimeMillis())
+        expenseDao.insertEvent(toInsert)
+        if (_subscriptionState.value.canUseCloudSync) {
+            cloudSync.enqueueEvent(toInsert, OpType.UPSERT)
+        }
     }
 
     suspend fun updateEvent(event: ExpenseEvent) {
-        expenseDao.updateEvent(event.copy(updatedAt = System.currentTimeMillis()))
+        val updated = event.copy(
+            syncStatus = "pending",
+            updatedAt = System.currentTimeMillis()
+        )
+        expenseDao.updateEvent(updated)
+        if (_subscriptionState.value.canUseCloudSync) {
+            cloudSync.enqueueEvent(updated, OpType.UPSERT)
+        }
     }
 
     suspend fun deleteEvent(id: String): String {
         val event = expenseDao.getEventById(id)
         val undoToken = UUID.randomUUID().toString()
         if (event != null) {
+            val marked = event.copy(
+                deletedAt = System.currentTimeMillis(),
+                syncStatus = "pending",
+                updatedAt = System.currentTimeMillis()
+            )
+            expenseDao.updateEvent(marked)
             expenseDao.softDeleteEvent(id)
             val expiry = System.currentTimeMillis() + 6000L // 6 seconds undo window
-            _lastUndoableItem.value = UndoItem(id, event, expiry)
+            _lastUndoableItem.value = UndoItem(id, marked, expiry)
+            if (_subscriptionState.value.canUseCloudSync) {
+                cloudSync.enqueueEvent(marked, OpType.DELETE)
+            }
         }
         return undoToken
     }
@@ -323,8 +456,17 @@ class ExpenseRepository(
     suspend fun undoDelete() {
         val item = _lastUndoableItem.value
         if (item != null && System.currentTimeMillis() <= item.expiryTime) {
+            val restored = item.event.copy(
+                deletedAt = null,
+                syncStatus = "pending",
+                updatedAt = System.currentTimeMillis()
+            )
+            expenseDao.updateEvent(restored)
             expenseDao.restoreEvent(item.eventId)
             _lastUndoableItem.value = null
+            if (_subscriptionState.value.canUseCloudSync) {
+                cloudSync.enqueueEvent(restored, OpType.UPSERT)
+            }
         }
     }
 

@@ -321,17 +321,28 @@ class SpotOnViewModel(application: Application) : AndroidViewModel(application) 
         showToast("Theme changed to ${theme.displayName}")
     }
 
+    private val _referralRedeemResult = MutableStateFlow<Pair<Boolean, String>?>(null)
+    val referralRedeemResult: StateFlow<Pair<Boolean, String>?> = _referralRedeemResult.asStateFlow()
+
+    /** Simulate a referred friend installing & signing up. Rewards activate instantly. */
     fun simulateFriendJoined(friendName: String) {
-        val success = repository.simulateFriendJoined(friendName)
-        if (success) {
-            showToast("Success! $friendName joined using your link!")
+        viewModelScope.launch {
+            val outcome = repository.recordFriendJoined(friendName)
+            showToast(outcome.message)
         }
     }
 
-    fun redeemFriendReferral(code: String): Pair<Boolean, String> {
-        val result = repository.redeemReferralCode(code)
-        showToast(result.second)
-        return result
+    /** Redeem a friend's referral code. Grants 7-day Premium bonus instantly. */
+    fun redeemFriendReferral(code: String) {
+        viewModelScope.launch {
+            val result = repository.redeemReferralCode(code)
+            _referralRedeemResult.value = result
+            showToast(result.second)
+        }
+    }
+
+    fun consumeReferralRedeemResult() {
+        _referralRedeemResult.value = null
     }
 
     fun updateBusinessConfig(businessName: String, staffName: String, enabled: Boolean) {
