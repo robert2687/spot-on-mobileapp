@@ -82,6 +82,8 @@ fun InterstitialAdDialog(
             secondsRemaining--
         }
         isFinished = true
+        // Per spec: short interstitial before PDF export; auto-continues when done.
+        onAdCompleted()
     }
 
     Dialog(onDismissRequest = {

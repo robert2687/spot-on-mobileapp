@@ -369,13 +369,21 @@ fun InsightsScreen(
             )
         }
 
-        // 6. SPENDING HEATMAP
+        // 6. SPENDING HEATMAP  (Premium – Advanced Statistics)
         item {
-            SpendingHeatmapCard(
-                cells = heatmapCells,
-                onCellClick = { inspectedHeatmapCell = it },
-                currencySymbol = currencySymbol
-            )
+            if (subscriptionState.canViewHeatmaps) {
+                SpendingHeatmapCard(
+                    cells = heatmapCells,
+                    onCellClick = { inspectedHeatmapCell = it },
+                    currencySymbol = currencySymbol
+                )
+            } else {
+                PremiumLockedCard(
+                    title = "Spending Heatmap",
+                    subtitle = "See exactly when (day & hour) you spend the most. Unlock advanced statistics with Premium.",
+                    onOpenPaywall = onOpenPaywall
+                )
+            }
         }
 
         item { Spacer(modifier = Modifier.height(80.dp)) }
@@ -1804,3 +1812,68 @@ fun AiInsightsCard(
     }
 }
 
+
+@Composable
+fun PremiumLockedCard(
+    title: String,
+    subtitle: String,
+    onOpenPaywall: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = SpotOnCardBg,
+        border = BorderStroke(1.dp, SpotOnGold.copy(alpha = 0.45f)),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Lock,
+                    contentDescription = null,
+                    tint = SpotOnGold,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = title,
+                    color = SpotOnTextPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = SpotOnGold.copy(alpha = 0.18f)
+                ) {
+                    Text(
+                        text = "PREMIUM",
+                        color = SpotOnGold,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            Text(
+                text = subtitle,
+                color = SpotOnTextMuted,
+                fontSize = 12.sp
+            )
+
+            Button(
+                onClick = onOpenPaywall,
+                colors = ButtonDefaults.buttonColors(containerColor = SpotOnGold),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth().height(42.dp)
+            ) {
+                Text("Upgrade to Premium", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            }
+        }
+    }
+}

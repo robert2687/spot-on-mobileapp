@@ -84,7 +84,7 @@ fun ReferralSheet(
     subscriptionState: UserSubscriptionState,
     onDismiss: () -> Unit,
     onSimulateInvite: (String) -> Unit,
-    onRedeemFriendCode: (String) -> Pair<Boolean, String>
+    onRedeemFriendCode: (String) -> Unit
 ) {
     if (!isVisible) return
 
@@ -97,6 +97,18 @@ fun ReferralSheet(
     var copiedToClipboard by remember { mutableStateOf(false) }
 
     val referralLink = MonetizationConfig.REFERRAL_BASE_URL + subscriptionState.referralCode
+
+    // Static explanatory copy for the redeem flow (toast carries the final status).
+    fun submitRedeem(code: String) {
+        if (code.isBlank()) {
+            redeemMessage = "Please enter a code."
+            isRedeemSuccess = false
+            return
+        }
+        redeemMessage = "Applying code…"
+        isRedeemSuccess = true
+        onRedeemFriendCode(code.trim().uppercase())
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -375,10 +387,8 @@ fun ReferralSheet(
 
                         Button(
                             onClick = {
-                                val result = onRedeemFriendCode(friendCodeInput)
-                                isRedeemSuccess = result.first
-                                redeemMessage = result.second
-                                if (result.first) friendCodeInput = ""
+                                submitRedeem(friendCodeInput)
+                                friendCodeInput = ""
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = SpotOnPrimary),
                             shape = RoundedCornerShape(10.dp),

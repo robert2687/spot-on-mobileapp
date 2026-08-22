@@ -111,8 +111,6 @@ fun SpotOnApp(
     val timelineSearch by viewModel.timelineSearch.collectAsStateWithLifecycle()
     val timelineCategoryFilter by viewModel.timelineCategoryFilter.collectAsStateWithLifecycle()
     val timelinePeriodFilter by viewModel.timelinePeriodFilter.collectAsStateWithLifecycle()
-    val timelinePeriodFilterType by viewModel.timelinePeriodFilter.collectAsStateWithLifecycle()
-
     // Insights state
     val insightsPeriod by viewModel.insightsPeriod.collectAsStateWithLifecycle()
     val achievementFilter by viewModel.achievementFilter.collectAsStateWithLifecycle()
