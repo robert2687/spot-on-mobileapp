@@ -1,0 +1,6 @@
+{
+  "name": "SpotOn",
+  "description": "Privacy-first Alcohol & Tobacco Spending Tracker with quick add, monthly budget alerts, 30-day trends, heatmap analytics, receipt OCR, achievements, and CSV export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
