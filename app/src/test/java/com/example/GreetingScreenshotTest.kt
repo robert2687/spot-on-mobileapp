@@ -2,6 +2,7 @@ package com.example
 
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onRoot
+import com.example.data.model.ThemeStyle
 import com.example.data.model.UserSettings
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.theme.MyApplicationTheme
@@ -24,7 +25,7 @@ class GreetingScreenshotTest {
   @Test
   fun dashboard_screenshot() {
     composeTestRule.setContent {
-      MyApplicationTheme(darkTheme = true) {
+      MyApplicationTheme(themeStyle = ThemeStyle.DARK_EMERALD) {
         DashboardScreen(
           events = emptyList(),
           settings = UserSettings(),
